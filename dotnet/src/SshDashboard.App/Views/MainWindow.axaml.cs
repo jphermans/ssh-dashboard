@@ -148,6 +148,8 @@ public partial class MainWindow : Window
 
         DeleteSelectedButton.IsVisible = hosts && (_vm.HasSelection || _vm.SelectedHost is not null);
         OpenSessionButton.IsVisible = hosts && _vm.SelectedHost is { IsHashed: false };
+        OpenPowerShellDetailsButton.IsVisible = OpenPowerShellButton.IsVisible =
+            OperatingSystem.IsWindows() && OpenSessionButton.IsVisible;
         AddBlockButton.IsVisible = config;
         EditBlockButton.IsVisible = config && _vm.CanEditBlock;
         DeleteBlockButton.IsVisible = config && _vm.SelectedBlock?.IsEditable == true;
@@ -421,6 +423,20 @@ public partial class MainWindow : Window
         }
         else if (_vm.SelectedHost is { IsHashed: true }) ShowToast("Hashed known_hosts entry — no address to connect to");
         else ShowToast("Select a host first");
+    }
+
+    private void PowerShell_Click(object? sender, RoutedEventArgs e)
+    {
+        if (!OperatingSystem.IsWindows() || _vm.SelectedHost is not { IsHashed: false } host) return;
+        try
+        {
+            SshLauncher.OpenPowerShell(host);
+            ShowToast("Opening SSH session in PowerShell");
+        }
+        catch (Exception ex)
+        {
+            ShowToast("Could not open PowerShell: " + ex.Message);
+        }
     }
 
     private void RevealKey_Click(object? sender, RoutedEventArgs e) => RevealSelectedKey();

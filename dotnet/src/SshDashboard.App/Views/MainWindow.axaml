@@ -273,6 +273,9 @@
                 <Button Content="Open SSH session" Click="Ssh_Click" Classes="primary"
                         IsVisible="{Binding ShowTestAction}" HorizontalAlignment="Stretch"
                         HorizontalContentAlignment="Center" Margin="0,6,0,0" />
+                <Button x:Name="OpenPowerShellDetailsButton" Content="Открыть в PowerShell"
+                        Click="PowerShell_Click" IsVisible="False" Classes="ghost"
+                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
                 <Button Content="Test connection" Click="Test_Click" Classes="ghost"
                         IsVisible="{Binding ShowTestAction}" HorizontalAlignment="Stretch"
                         HorizontalContentAlignment="Center" />
@@ -304,6 +307,8 @@
                         VerticalAlignment="Center">
               <Button x:Name="OpenSessionButton" Content="Open SSH session" Click="Ssh_Click"
                       IsVisible="False" Classes="primary" />
+              <Button x:Name="OpenPowerShellButton" Content="Открыть в PowerShell"
+                      Click="PowerShell_Click" IsVisible="False" Classes="ghost" />
               <Button x:Name="RevealKeyButton" Content="Reveal key" Click="RevealKey_Click"
                       IsVisible="False" Classes="ghost" />
               <Button x:Name="AddBlockButton" Content="Add block" Click="AddBlock_Click"

@@ -4,6 +4,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
+using Avalonia.Input.Platform;
 using Avalonia.Threading;
 using VtNetCore.VirtualTerminal;
 using VtNetCore.XTermParser;
@@ -208,13 +209,21 @@ public sealed class TerminalControl : Control
 
     // ---------------------------------------------------------------- input
 
-    protected override void OnPointerPressed(PointerPressedEventArgs e)
+    protected override async void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
         Focus();
+        var button = e.GetCurrentPoint(this).Properties.PointerUpdateKind;
+        if (button == PointerUpdateKind.RightButtonPressed &&
+            (_mouseMode == 0 || e.KeyModifiers.HasFlag(KeyModifiers.Shift)))
+        {
+            e.Handled = true;
+            await PasteAsync();
+            return;
+        }
         if (_mouseMode > 0 && !e.KeyModifiers.HasFlag(KeyModifiers.Shift))
         {
-            _mouseButton = e.GetCurrentPoint(this).Properties.PointerUpdateKind switch
+            _mouseButton = button switch
             {
                 PointerUpdateKind.RightButtonPressed => 2,
                 PointerUpdateKind.MiddleButtonPressed => 1,
@@ -321,13 +330,23 @@ public sealed class TerminalControl : Control
         e.Handled = true;
     }
 
+    private async Task PasteAsync()
+    {
+        var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+        if (clipboard is null) return;
+        var text = await clipboard.TryGetTextAsync();
+        if (!string.IsNullOrEmpty(text))
+            Send(_bracketedPaste ? "\u001b[200~" + text + "\u001b[201~" : text);
+    }
+
     protected override async void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
         var ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
         var meta = e.KeyModifiers.HasFlag(KeyModifiers.Meta);
+        var shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
 
-        if ((meta || (ctrl && e.KeyModifiers.HasFlag(KeyModifiers.Shift))) && e.Key == Key.C)
+        if ((meta || (ctrl && shift)) && e.Key == Key.C)
         {
             var selected = SelectedText();
             if (selected.Length > 0)
@@ -339,20 +358,13 @@ public sealed class TerminalControl : Control
             }
         }
 
-        if (meta && e.Key == Key.V)
+        if ((meta || (ctrl && shift)) && e.Key == Key.V)
         {
-            var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
-            if (clipboard is not null)
-            {
-                var text = await clipboard.GetTextAsync();
-                if (!string.IsNullOrEmpty(text))
-                    Send(_bracketedPaste ? "\u001b[200~" + text + "\u001b[201~" : text);
-            }
             e.Handled = true;
+            await PasteAsync();
             return;
         }
 
-        var shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
         var alt = e.KeyModifiers.HasFlag(KeyModifiers.Alt);
         if (shift && e.Key == Key.Tab)
         {

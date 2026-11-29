@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
 using SshDashboard.Core;
 
 namespace SshDashboard.App.Views;
@@ -26,6 +29,26 @@ public static class SshLauncher
         }
         args.Add(string.IsNullOrWhiteSpace(host.User) ? host.Address : $"{host.User}@{host.Address}");
         return args;
+    }
+
+    public static void OpenPowerShell(HostRow host)
+    {
+        var arguments = BuildArguments(host);
+        arguments.Insert(arguments.Count - 1, "--");
+        var payload = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(arguments));
+        var command = "$sshArgs = [Text.Encoding]::UTF8.GetString(" +
+                      $"[Convert]::FromBase64String('{payload}')) | ConvertFrom-Json; " +
+                      "& ssh.exe @sshArgs";
+        var start = new ProcessStartInfo
+        {
+            FileName = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
+            UseShellExecute = true,
+        };
+        start.ArgumentList.Add("-NoLogo");
+        start.ArgumentList.Add("-NoExit");
+        start.ArgumentList.Add("-EncodedCommand");
+        start.ArgumentList.Add(Convert.ToBase64String(Encoding.Unicode.GetBytes(command)));
+        using var process = Process.Start(start);
     }
 
     public static string SanitizeName(string name) => string.Concat(
