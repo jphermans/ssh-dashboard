@@ -92,6 +92,10 @@ public sealed class ConfigBlock
     public string User => Option("user") ?? "";
     public string PortText => Option("port") ?? "";
     public string IdentityFile => Option("identityfile") ?? "";
+    public IReadOnlyList<string> IdentityFiles => Options
+        .Where(option => option.Key.Equals("identityfile", StringComparison.OrdinalIgnoreCase))
+        .Select(option => option.Value)
+        .ToArray();
     public int LineCount => EndLine - StartLine + 1;
 }
 

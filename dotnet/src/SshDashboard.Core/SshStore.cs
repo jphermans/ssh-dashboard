@@ -185,7 +185,7 @@ public sealed class SshStore
 
     /// <summary>Appends a new Host block to the main ssh_config.</summary>
     public void AddHostBlock(IReadOnlyList<string> patterns,
-        IReadOnlyDictionary<string, string> values)
+        IReadOnlyDictionary<string, string> values, IReadOnlyList<string>? identityFiles = null)
     {
         using var gate = AcquireWriteLock();
         var clean = patterns
@@ -219,7 +219,8 @@ public sealed class SshStore
         AddOption(builder, newline, "HostName", values.GetValueOrDefault("hostname", ""));
         AddOption(builder, newline, "User", values.GetValueOrDefault("user", ""));
         AddOption(builder, newline, "Port", port);
-        AddOption(builder, newline, "IdentityFile", values.GetValueOrDefault("identityfile", ""));
+        foreach (var identity in identityFiles ?? new[] { values.GetValueOrDefault("identityfile", "") })
+            AddOption(builder, newline, "IdentityFile", identity);
         builder.Append(newline);
 
         var backups = new List<string>();
@@ -239,7 +240,7 @@ public sealed class SshStore
     }
 
     public void UpdateBlock(ConfigBlock block, IReadOnlyList<string> patterns,
-        IReadOnlyDictionary<string, string> values)
+        IReadOnlyDictionary<string, string> values, IReadOnlyList<string>? identityFiles = null)
     {
         using var gate = AcquireWriteLock();
         if (!block.IsEditable) throw new StoreException("This block cannot be edited.");
@@ -250,6 +251,11 @@ public sealed class SshStore
         var newline = TextIO.Newline(text);
         var lines = TextIO.SplitLines(text);
         if (block.EndLine >= lines.Count) throw new StoreException("The file changed; refresh and try again.");
+
+        var identities = identityFiles?.Select(value => value.Trim()).Where(value => value.Length > 0).ToArray();
+        if (identities?.Any(value => value.Contains('\n') || value.Contains('\r')) == true)
+            throw new StoreException("IdentityFile cannot contain a newline.");
+        var identityIndex = 0;
 
         var output = new List<string>();
         output.AddRange(lines.Take(block.StartLine));
@@ -272,6 +278,16 @@ public sealed class SshStore
             }
             var split = trimmed.IndexOfAny(new[] { '=', ' ', '\t' });
             var key = split < 0 ? trimmed : trimmed[..split];
+            if (identities is not null && key.Equals("identityfile", StringComparison.OrdinalIgnoreCase))
+            {
+                if (identityIndex < identities.Length)
+                {
+                    var identity = identities[identityIndex++];
+                    var current = split < 0 ? "" : trimmed[(split + 1)..].TrimStart('=', ' ', '\t');
+                    output.Add(identity == current ? line : $"{indent}IdentityFile {identity}");
+                }
+                continue;
+            }
             if (edits.TryGetValue(key, out var value))
             {
                 output.Add($"{indent}{CanonicalKey(key)} {value}");
@@ -285,9 +301,15 @@ public sealed class SshStore
 
         foreach (var pair in edits)
         {
-            if (written.Contains(pair.Key)) continue;
+            if (written.Contains(pair.Key) ||
+                (identities is not null && pair.Key.Equals("identityfile", StringComparison.OrdinalIgnoreCase)))
+                continue;
             output.Add($"{CanonicalKey(pair.Key)} {pair.Value}");
         }
+
+        if (identities is not null)
+            foreach (var identity in identities.Skip(identityIndex))
+                output.Add($"  IdentityFile {identity}");
 
         output.AddRange(lines.Skip(block.EndLine + 1));
         LastActionBackups = new[] { Backup(ConfigPath) };
@@ -394,12 +416,13 @@ public sealed class SshStore
 
     private static void WriteAtomic(string path, string text)
     {
-        var mode = OperatingSystem.IsWindows() ? (UnixFileMode?)null : File.GetUnixFileMode(path);
+        var mode = OperatingSystem.IsWindows() ? (UnixFileMode?)null
+            : File.Exists(path) ? File.GetUnixFileMode(path) : UnixFileMode.UserRead | UnixFileMode.UserWrite;
         var temp = path + ".sshdash-" + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             File.WriteAllText(temp, text, new UTF8Encoding(false));
-            if (mode.HasValue) File.SetUnixFileMode(temp, mode.Value);
+            if (!OperatingSystem.IsWindows() && mode.HasValue) File.SetUnixFileMode(temp, mode.Value);
             File.Move(temp, path, true);
         }
         finally

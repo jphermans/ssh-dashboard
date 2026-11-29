@@ -3,11 +3,13 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Platform.Storage;
 using SshDashboard.Core;
 
 namespace SshDashboard.App.Views;
 
-public sealed record BlockEditResult(IReadOnlyList<string> Patterns, IReadOnlyDictionary<string, string> Values);
+public sealed record BlockEditResult(IReadOnlyList<string> Patterns, IReadOnlyDictionary<string, string> Values,
+    IReadOnlyList<string> IdentityFiles);
 
 public static class Dialogs
 {
@@ -59,7 +61,7 @@ public static class Dialogs
     }
 
 
-    public static async Task<BlockEditResult?> AddBlockAsync(Window owner)
+    public static async Task<BlockEditResult?> AddBlockAsync(Window owner, string sshDir)
     {
         var window = Shell(owner, "Add Host block", 560, 540);
         var root = new StackPanel { Spacing = 12, Margin = new Avalonia.Thickness(26) };
@@ -75,8 +77,7 @@ public static class Dialogs
         user.Watermark = "optional";
         var port = Input("Port", "", root);
         port.Watermark = "22";
-        var identity = Input("IdentityFile", "", root);
-        identity.Watermark = "~/.ssh/id_ed25519";
+        var identities = IdentityInputs(window, root, sshDir, Array.Empty<string>());
 
         var buttons = new StackPanel
         {
@@ -107,19 +108,18 @@ public static class Dialogs
                 ["hostname"] = hostname.Text ?? "",
                 ["user"] = user.Text ?? "",
                 ["port"] = port.Text ?? "",
-                ["identityfile"] = identity.Text ?? "",
             };
-            window.Close(new BlockEditResult(list, values));
+            window.Close(new BlockEditResult(list, values, identities.Select(input => input.Text ?? "").ToArray()));
         };
         buttons.Children.Add(cancel);
         buttons.Children.Add(save);
         root.Children.Add(buttons);
 
-        window.Content = root;
+        window.Content = new ScrollViewer { Content = root };
         return await window.ShowDialog<BlockEditResult?>(owner);
     }
 
-    public static async Task<BlockEditResult?> EditBlockAsync(Window owner, ConfigBlock block)
+    public static async Task<BlockEditResult?> EditBlockAsync(Window owner, ConfigBlock block, string sshDir)
     {
         var window = Shell(owner, "Edit Host block", 560, 470);
         var root = new StackPanel { Spacing = 12, Margin = new Avalonia.Thickness(26) };
@@ -131,7 +131,7 @@ public static class Dialogs
         var hostname = Input("HostName", block.HostName, root);
         var user = Input("User", block.User, root);
         var port = Input("Port", block.PortText, root);
-        var identity = Input("IdentityFile", block.IdentityFile, root);
+        var identities = IdentityInputs(window, root, sshDir, block.IdentityFiles);
 
         var buttons = new StackPanel
         {
@@ -161,18 +161,63 @@ public static class Dialogs
                 ["hostname"] = hostname.Text ?? "",
                 ["user"] = user.Text ?? "",
                 ["port"] = port.Text ?? "",
-                ["identityfile"] = identity.Text ?? "",
             };
-            window.Close(new BlockEditResult(list, values));
+            window.Close(new BlockEditResult(list, values, identities.Select(input => input.Text ?? "").ToArray()));
         };
         buttons.Children.Add(cancel);
         buttons.Children.Add(save);
         root.Children.Add(buttons);
 
-        window.Content = root;
+        window.Content = new ScrollViewer { Content = root };
         return await window.ShowDialog<BlockEditResult?>(owner);
     }
 
+
+    private static List<TextBox> IdentityInputs(Window window, StackPanel root, string sshDir,
+        IReadOnlyList<string> initialValues)
+    {
+        var inputs = new List<TextBox>();
+        var rows = new StackPanel { Spacing = 6 };
+        root.Children.Add(Label("IdentityFile"));
+        root.Children.Add(rows);
+
+        void AddRow(string value)
+        {
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            var input = new TextBox { Text = value, Watermark = "~/.ssh/id_ed25519" };
+            var browse = Button("Выбор файла…", "ghost");
+            browse.Margin = new Thickness(8, 0, 0, 0);
+            Grid.SetColumn(browse, 1);
+            browse.Click += async (_, _) =>
+            {
+                var storage = window.StorageProvider;
+                var folder = await storage.TryGetFolderFromPathAsync(sshDir);
+                var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
+                {
+                    Title = "Выбор SSH-ключа",
+                    SuggestedStartLocation = folder,
+                    AllowMultiple = false,
+                });
+                var path = files.FirstOrDefault()?.TryGetLocalPath();
+                if (path is null) return;
+                if (OperatingSystem.IsWindows()) path = path.Replace('\\', '/');
+                input.Text = path.Any(char.IsWhiteSpace) || path.Contains('#')
+                    ? "\"" + path + "\""
+                    : path;
+            };
+            row.Children.Add(input);
+            row.Children.Add(browse);
+            inputs.Add(input);
+            rows.Children.Add(row);
+        }
+
+        foreach (var value in initialValues) AddRow(value);
+        if (inputs.Count == 0) AddRow("");
+        var add = Button("Добавить ключ", "ghost");
+        add.Click += (_, _) => AddRow("");
+        root.Children.Add(add);
+        return inputs;
+    }
 
     private static Window Shell(Window owner, string title, double width, double height) => new()
     {

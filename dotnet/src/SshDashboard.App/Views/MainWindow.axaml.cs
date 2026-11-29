@@ -260,11 +260,11 @@ public partial class MainWindow : Window
 
     private async void AddBlock_Click(object? sender, RoutedEventArgs e)
     {
-        var result = await Dialogs.AddBlockAsync(this);
+        var result = await Dialogs.AddBlockAsync(this, _vm.Store.SshDir);
         if (result is null) return;
         try
         {
-            _vm.Store.AddHostBlock(result.Patterns, result.Values);
+            _vm.Store.AddHostBlock(result.Patterns, result.Values, result.IdentityFiles);
             _vm.Load();
             ShowView("config", true);
             UpdateChrome();
@@ -321,11 +321,11 @@ public partial class MainWindow : Window
             ShowToast("Only plain Host blocks can be edited");
             return;
         }
-        var result = await Dialogs.EditBlockAsync(this, block);
+        var result = await Dialogs.EditBlockAsync(this, block, _vm.Store.SshDir);
         if (result is null) return;
         try
         {
-            _vm.Store.UpdateBlock(block, result.Patterns, result.Values);
+            _vm.Store.UpdateBlock(block, result.Patterns, result.Values, result.IdentityFiles);
             _vm.Load();
             ShowToast("Block updated · backup saved");
         }

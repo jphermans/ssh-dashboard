@@ -43,6 +43,30 @@ public class RegressionTests : IDisposable
     }
 
     [Fact]
+    public void HostBlockRoundTripsMultipleIdentityFiles()
+    {
+        var store = Store();
+        var values = new Dictionary<string, string>();
+        var identities = new[] { "~/.ssh/id_ed25519_sk", "\"C:/SSH keys/backup\"" };
+
+        store.AddHostBlock(new[] { "lab" }, values, identities);
+        var block = Assert.Single(store.Load().Blocks);
+        Assert.Equal(identities, block.IdentityFiles.ToArray());
+
+        store.UpdateBlock(block, block.Patterns, values, identities);
+        block = Assert.Single(store.Load().Blocks);
+        Assert.Equal(identities, block.IdentityFiles.ToArray());
+
+        var replacement = new[] { identities[1], "", "~/.ssh/third_key", "~/.ssh/fourth_key" };
+        store.UpdateBlock(block, block.Patterns, values, replacement);
+        block = Assert.Single(store.Load().Blocks);
+        Assert.Equal(new[] { identities[1], replacement[2], replacement[3] }, block.IdentityFiles.ToArray());
+
+        store.UpdateBlock(block, block.Patterns, values, Array.Empty<string>());
+        Assert.Empty(Assert.Single(store.Load().Blocks).IdentityFiles);
+    }
+
+    [Fact]
     public void AddHostBlockRefusesGlobalWildcard()
     {
         var store = Store();
