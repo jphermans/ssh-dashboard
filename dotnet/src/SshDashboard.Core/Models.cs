@@ -79,11 +79,12 @@ public sealed class ConfigBlock
     public bool IsMatch { get; init; }
     public bool IsGlobal { get; init; }
     public string SourceFile { get; init; } = "";
+    public string SourceName => Path.GetFileName(SourceFile);
     public bool IsIncluded { get; init; }
 
     public string Label => Patterns.Count == 0 ? Header : string.Join(" ", Patterns);
-    public bool IsEditable => !IsIncluded && !IsMatch && !IsGlobal && Patterns.Count > 0;
-    public string State => IsIncluded ? "Included" : IsMatch ? "Match" : IsGlobal ? "Default" : "Editable";
+    public bool IsEditable => !IsMatch && !IsGlobal && Patterns.Count > 0;
+    public string State => IsMatch ? "Match" : IsGlobal ? "Default" : IsIncluded ? "Included" : "Editable";
 
     public string? Option(string key) =>
         Options.FirstOrDefault(o => o.Key.Equals(key, StringComparison.OrdinalIgnoreCase))?.Value;

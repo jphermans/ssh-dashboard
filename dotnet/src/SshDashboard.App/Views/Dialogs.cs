@@ -9,7 +9,7 @@ using SshDashboard.Core;
 namespace SshDashboard.App.Views;
 
 public sealed record BlockEditResult(IReadOnlyList<string> Patterns, IReadOnlyDictionary<string, string> Values,
-    IReadOnlyList<string> IdentityFiles);
+    IReadOnlyList<string> IdentityFiles, string? ConfigFile = null, bool CreateConfig = false);
 
 public static class Dialogs
 {
@@ -61,13 +61,39 @@ public static class Dialogs
     }
 
 
-    public static async Task<BlockEditResult?> AddBlockAsync(Window owner, string sshDir)
+    public static async Task<BlockEditResult?> AddBlockAsync(Window owner, SshStore store)
     {
         var window = Shell(owner, "Add Host block", 560, 540);
         var root = new StackPanel { Spacing = 12, Margin = new Avalonia.Thickness(26) };
         root.Children.Add(Text("Add a Host block", 20, FontWeight.SemiBold));
-        root.Children.Add(Text("Appended to ~/.ssh/config with a timestamped backup. Existing blocks are not changed.",
-            12.5, FontWeight.Normal, "TextMuted"));
+        root.Children.Add(Label("Configuration file"));
+        var files = store.ConfigFiles().ToArray();
+        const string createLabel = "Create a configuration file…";
+        var destination = new ComboBox
+        {
+            ItemsSource = files.Append(createLabel).ToArray(),
+            SelectedIndex = 0,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        root.Children.Add(destination);
+        var newConfig = new StackPanel { IsVisible = false, Spacing = 6 };
+        var newPath = Input("New file path", "", newConfig);
+        newPath.Watermark = "SSH/work_config or a full path";
+        var browseFolder = Button("Choose folder…", "ghost");
+        browseFolder.Click += async (_, _) =>
+        {
+            var storage = window.StorageProvider;
+            var folders = await storage.OpenFolderPickerAsync(new FolderPickerOpenOptions
+            {
+                Title = "Choose a folder for the new configuration",
+                SuggestedStartLocation = await storage.TryGetFolderFromPathAsync(store.SshDir),
+            });
+            var folder = folders.FirstOrDefault()?.TryGetLocalPath();
+            if (folder is not null) newPath.Text = Path.Combine(folder, "new_ssh_config");
+        };
+        newConfig.Children.Add(browseFolder);
+        root.Children.Add(newConfig);
+        destination.SelectionChanged += (_, _) => newConfig.IsVisible = destination.SelectedIndex == files.Length;
 
         var patterns = Input("Patterns (space separated)", "", root);
         patterns.Watermark = "myserver  myserver.example.com";
@@ -77,7 +103,7 @@ public static class Dialogs
         user.Watermark = "optional";
         var port = Input("Port", "", root);
         port.Watermark = "22";
-        var identities = IdentityInputs(window, root, sshDir, Array.Empty<string>());
+        var identities = IdentityInputs(window, root, store.SshDir, Array.Empty<string>());
 
         var buttons = new StackPanel
         {
@@ -109,7 +135,15 @@ public static class Dialogs
                 ["user"] = user.Text ?? "",
                 ["port"] = port.Text ?? "",
             };
-            window.Close(new BlockEditResult(list, values, identities.Select(input => input.Text ?? "").ToArray()));
+            var create = destination.SelectedIndex == files.Length;
+            var path = create ? newPath.Text?.Trim() : destination.SelectedItem as string;
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                newPath.BorderBrush = Brush("DangerBrush");
+                return;
+            }
+            window.Close(new BlockEditResult(list, values,
+                identities.Select(input => input.Text ?? "").ToArray(), path, create));
         };
         buttons.Children.Add(cancel);
         buttons.Children.Add(save);
@@ -124,7 +158,7 @@ public static class Dialogs
         var window = Shell(owner, "Edit Host block", 560, 470);
         var root = new StackPanel { Spacing = 12, Margin = new Avalonia.Thickness(26) };
         root.Children.Add(Text("Edit " + block.Label, 20, FontWeight.SemiBold));
-        root.Children.Add(Text($"Lines {block.StartLine + 1}–{block.EndLine + 1} of ~/.ssh/config",
+        root.Children.Add(Text($"Lines {block.StartLine + 1}–{block.EndLine + 1} of {block.SourceFile}",
             12.5, FontWeight.Normal, "TextMuted"));
 
         var patterns = Input("Patterns (space separated)", string.Join(" ", block.Patterns), root);

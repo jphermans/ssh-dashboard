@@ -152,7 +152,7 @@ public partial class MainWindow : Window
             OperatingSystem.IsWindows() && OpenSessionButton.IsVisible;
         AddBlockButton.IsVisible = config;
         EditBlockButton.IsVisible = config && _vm.CanEditBlock;
-        DeleteBlockButton.IsVisible = config && _vm.SelectedBlock?.IsEditable == true;
+        DeleteBlockButton.IsVisible = config && _vm.SelectedBlock is { IsEditable: true, IsIncluded: false };
         RevealKeyButton.IsVisible = keys && _vm.SelectedKey is not null;
         ImportPpkButton.IsVisible = keys;
         if (hosts) _vm.Raise(nameof(MainViewModel.SelectionSummary));
@@ -262,15 +262,16 @@ public partial class MainWindow : Window
 
     private async void AddBlock_Click(object? sender, RoutedEventArgs e)
     {
-        var result = await Dialogs.AddBlockAsync(this, _vm.Store.SshDir);
-        if (result is null) return;
         try
         {
-            _vm.Store.AddHostBlock(result.Patterns, result.Values, result.IdentityFiles);
+            var result = await Dialogs.AddBlockAsync(this, _vm.Store);
+            if (result is null) return;
+            _vm.Store.AddHostBlock(result.Patterns, result.Values, result.IdentityFiles,
+                result.ConfigFile, result.CreateConfig);
             _vm.Load();
             ShowView("config", true);
             UpdateChrome();
-            ShowToast("Host block added · backup saved");
+            ShowToast("Host block added");
         }
         catch (Exception ex)
         {
@@ -281,7 +282,7 @@ public partial class MainWindow : Window
 
     private async Task DeleteSelectedBlockAsync()
     {
-        if (_vm.SelectedBlock is not { IsEditable: true } block)
+        if (_vm.SelectedBlock is not { IsEditable: true, IsIncluded: false } block)
         {
             ShowToast("Select an editable Host block first");
             return;

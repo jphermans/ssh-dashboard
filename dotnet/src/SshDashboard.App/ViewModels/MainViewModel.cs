@@ -197,7 +197,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             FilteredHosts.Add(row);
 
         FilteredConfig.Clear();
-        foreach (var block in _allConfig.Where(b => Match(b.Label, b.HostName, b.User, b.IdentityFile, b.State)))
+        foreach (var block in _allConfig.Where(b => Match(b.Label, b.HostName, b.User, b.IdentityFile, b.State, b.SourceFile)))
             FilteredConfig.Add(block);
 
         FilteredKeys.Clear();
@@ -252,6 +252,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 $"Identity   {(string.IsNullOrEmpty(SelectedBlock.IdentityFile) ? "—" : SelectedBlock.IdentityFile)}",
                 $"Lines      {SelectedBlock.LineCount} (line {SelectedBlock.StartLine + 1})",
                 $"State      {SelectedBlock.State}",
+                $"File       {SelectedBlock.SourceFile}",
             });
         }
         else if (SelectedKey is not null)

@@ -183,9 +183,20 @@ public sealed class SshStore
         return parsed.Blocks.Count(b => starts.Contains(b.StartLine));
     }
 
-    /// <summary>Appends a new Host block to the main ssh_config.</summary>
+    public IReadOnlyList<string> ConfigFiles() => ConfigParser.ParseFile(ConfigPath, followIncludes: true).Files;
+
+    private static bool SamePath(string first, string second) =>
+        string.Equals(Path.GetFullPath(first), Path.GetFullPath(second),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+    private string ExistingConfig(string? path) => path is null ? ConfigPath :
+        ConfigFiles().FirstOrDefault(file => SamePath(path, file))
+        ?? throw new StoreException("That file is no longer included in ssh_config. Refresh and try again.");
+
+    /// <summary>Appends a new Host block to the chosen configuration.</summary>
     public void AddHostBlock(IReadOnlyList<string> patterns,
-        IReadOnlyDictionary<string, string> values, IReadOnlyList<string>? identityFiles = null)
+        IReadOnlyDictionary<string, string> values, IReadOnlyList<string>? identityFiles = null,
+        string? configFile = null, bool createConfig = false)
     {
         using var gate = AcquireWriteLock();
         var clean = patterns
@@ -204,7 +215,20 @@ public sealed class SshStore
             throw new StoreException("Port must be a number between 1 and 65535.");
 
         Directory.CreateDirectory(SshDir);
-        var text = File.Exists(ConfigPath) ? TextIO.ReadText(ConfigPath) : "";
+        var target = createConfig
+            ? Path.GetFullPath(configFile ?? throw new StoreException("Choose a path for the new configuration."), SshDir)
+            : ExistingConfig(configFile);
+        var relative = Path.GetRelativePath(SshDir, target);
+        var includePath = !Path.IsPathRooted(relative) &&
+            !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+            ? relative : target;
+        if (OperatingSystem.IsWindows()) includePath = includePath.Replace('\\', '/');
+        if (createConfig && (SamePath(target, ConfigPath) || File.Exists(target) || Directory.Exists(target)))
+            throw new StoreException("The selected configuration path already exists.");
+        if (createConfig && includePath.IndexOfAny(new[] { '"', '\r', '\n', '*', '?', '[', ']', '\\' }) >= 0)
+            throw new StoreException("The new configuration path contains characters unsupported by Include.");
+
+        var text = !createConfig && File.Exists(target) ? TextIO.ReadText(target) : "";
         var newline = TextIO.Newline(text);
         var builder = new StringBuilder();
         if (text.Length > 0)
@@ -224,8 +248,27 @@ public sealed class SshStore
         builder.Append(newline);
 
         var backups = new List<string>();
-        if (File.Exists(ConfigPath)) backups.Add(Backup(ConfigPath));
-        WriteAtomic(ConfigPath, builder.ToString());
+        if (createConfig)
+        {
+            var main = TextIO.ReadText(ConfigPath);
+            if (File.Exists(ConfigPath)) backups.Add(Backup(ConfigPath));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            WriteAtomic(target, builder.ToString(), overwrite: false);
+            try
+            {
+                WriteAtomic(ConfigPath, $"Include \"{includePath}\"{TextIO.Newline(main)}{main}");
+            }
+            catch
+            {
+                File.Delete(target);
+                throw;
+            }
+        }
+        else
+        {
+            if (File.Exists(target)) backups.Add(Backup(target));
+            WriteAtomic(target, builder.ToString());
+        }
         LastActionBackups = backups;
         _log.Append("add-config", "Host " + string.Join(" ", clean));
     }
@@ -245,9 +288,14 @@ public sealed class SshStore
         using var gate = AcquireWriteLock();
         if (!block.IsEditable) throw new StoreException("This block cannot be edited.");
         if (patterns.Count == 0) throw new StoreException("A Host block needs at least one pattern.");
-        if (!File.Exists(ConfigPath)) throw new StoreException("ssh_config was not found.");
+        var target = ExistingConfig(string.IsNullOrEmpty(block.SourceFile) ? null : block.SourceFile);
+        if (!File.Exists(target)) throw new StoreException("ssh_config was not found.");
 
-        var text = TextIO.ReadText(ConfigPath);
+        var text = TextIO.ReadText(target);
+        var currentBlock = ConfigParser.Parse(text).Blocks.SingleOrDefault(item => item.StartLine == block.StartLine);
+        if (currentBlock is null || currentBlock.EndLine != block.EndLine ||
+            currentBlock.Header != block.Header || !currentBlock.Options.SequenceEqual(block.Options))
+            throw new StoreException("The file changed; refresh and try again.");
         var newline = TextIO.Newline(text);
         var lines = TextIO.SplitLines(text);
         if (block.EndLine >= lines.Count) throw new StoreException("The file changed; refresh and try again.");
@@ -304,7 +352,7 @@ public sealed class SshStore
             if (written.Contains(pair.Key) ||
                 (identities is not null && pair.Key.Equals("identityfile", StringComparison.OrdinalIgnoreCase)))
                 continue;
-            output.Add($"{CanonicalKey(pair.Key)} {pair.Value}");
+            output.Add($"  {CanonicalKey(pair.Key)} {pair.Value}");
         }
 
         if (identities is not null)
@@ -312,9 +360,8 @@ public sealed class SshStore
                 output.Add($"  IdentityFile {identity}");
 
         output.AddRange(lines.Skip(block.EndLine + 1));
-        LastActionBackups = new[] { Backup(ConfigPath) };
-        WriteAtomic(ConfigPath, TextIO.JoinLines(output, newline) +
-            (text.EndsWith(newline, StringComparison.Ordinal) ? newline : ""));
+        LastActionBackups = new[] { Backup(target) };
+        WriteAtomic(target, TextIO.JoinLines(output, newline));
         _log.Append("edit-config", "Host " + string.Join(" ", patterns));
     }
 
@@ -332,7 +379,16 @@ public sealed class SshStore
         Directory.CreateDirectory(BackupsDir);
         var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff");
         var target = Path.Combine(BackupsDir, $"{stamp}-{Path.GetFileName(path)}");
+        var included = !SamePath(path, ConfigPath) && !SamePath(path, KnownHostsPath);
+        if (included)
+            target = Path.Combine(BackupsDir, $"{stamp}-{Guid.NewGuid():N}-{Path.GetFileName(path)}");
         File.Copy(path, target, true);
+        if (included)
+        {
+            var sourceDirectory = Path.Combine(BackupsDir, "sources");
+            Directory.CreateDirectory(sourceDirectory);
+            File.WriteAllText(Path.Combine(sourceDirectory, Path.GetFileName(target)), Path.GetFullPath(path));
+        }
         if (!OperatingSystem.IsWindows())
         {
             try { File.SetUnixFileMode(target, File.GetUnixFileMode(path)); } catch { }
@@ -395,7 +451,12 @@ public sealed class SshStore
             for (var i = 0; i < files.Count; i++)
             {
                 if (i < 200 && files[i].LastWriteTimeUtc >= cutoff) continue;
-                try { files[i].Delete(); } catch { }
+                try
+                {
+                    files[i].Delete();
+                    File.Delete(Path.Combine(BackupsDir, "sources", files[i].Name));
+                }
+                catch { }
             }
         }
         catch { }
@@ -403,18 +464,24 @@ public sealed class SshStore
 
     public void RestoreBackup(string backupPath)
     {
+        using var gate = AcquireWriteLock();
         var name = Path.GetFileName(backupPath);
+        var source = Path.Combine(BackupsDir, "sources", name);
         var dash = name.IndexOf('-', 16);
         var original = dash >= 0 && dash + 1 < name.Length ? name[(dash + 1)..] : "";
-        if (original is not ("known_hosts" or "config"))
+        string target;
+        if (File.Exists(source))
+            target = ExistingConfig(File.ReadAllText(source));
+        else if (original is "known_hosts" or "config")
+            target = Path.Combine(SshDir, original);
+        else
             throw new StoreException("Unrecognised backup name.");
-        var target = Path.Combine(SshDir, original);
         var text = File.ReadAllText(backupPath);
         WriteAtomic(target, text);
         _log.Append("restore", name);
     }
 
-    private static void WriteAtomic(string path, string text)
+    private static void WriteAtomic(string path, string text, bool overwrite = true)
     {
         var mode = OperatingSystem.IsWindows() ? (UnixFileMode?)null
             : File.Exists(path) ? File.GetUnixFileMode(path) : UnixFileMode.UserRead | UnixFileMode.UserWrite;
@@ -423,7 +490,7 @@ public sealed class SshStore
         {
             File.WriteAllText(temp, text, new UTF8Encoding(false));
             if (!OperatingSystem.IsWindows() && mode.HasValue) File.SetUnixFileMode(temp, mode.Value);
-            File.Move(temp, path, true);
+            File.Move(temp, path, overwrite);
         }
         finally
         {

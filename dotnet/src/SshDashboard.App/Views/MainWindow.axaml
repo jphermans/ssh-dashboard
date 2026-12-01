@@ -202,6 +202,7 @@
                     <DataGridTextColumn Header="Port" Width="64" Binding="{Binding PortText}" />
                     <DataGridTextColumn Header="IdentityFile" Width="1.5*" Binding="{Binding IdentityFile}" />
                     <DataGridTextColumn Header="Lines" Width="60" Binding="{Binding LineCount}" />
+                    <DataGridTextColumn Header="File" Width="1.2*" Binding="{Binding SourceName}" />
                     <DataGridTextColumn Header="State" Width="90" Binding="{Binding State}" />
                   </DataGrid.Columns>
                 </DataGrid>
