@@ -69,6 +69,31 @@ public sealed class KnownHostLine
 
 public sealed record ConfigOption(string Key, string Value, int LineIndex);
 
+public static class HostDirectives
+{
+    private static readonly HashSet<string> FormFields = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "HostName", "User", "Port", "IdentityFile", "ProxyJump", "IdentitiesOnly", "ForwardAgent",
+    };
+
+    public static bool IsAdditional(string key) =>
+        !FormFields.Contains(key) &&
+        !key.Equals("Host", StringComparison.OrdinalIgnoreCase) &&
+        !key.Equals("Match", StringComparison.OrdinalIgnoreCase);
+
+    public static string[] ParseAdditional(string text) => TextIO.SplitLines(text)
+        .Select(line => line.Trim())
+        .Where(line => line.Length > 0)
+        .Select(line =>
+        {
+            var end = line.IndexOfAny(new[] { ' ', '\t', '=' });
+            if (end <= 0 || !line[..end].All(char.IsAsciiLetterOrDigit) || !IsAdditional(line[..end]) ||
+                line[end..].TrimStart(' ', '\t', '=').Length == 0 || line.Contains('\r'))
+                throw new StoreException("Invalid additional directive: " + line);
+            return line;
+        }).ToArray();
+}
+
 public sealed class ConfigBlock
 {
     public int StartLine { get; init; }

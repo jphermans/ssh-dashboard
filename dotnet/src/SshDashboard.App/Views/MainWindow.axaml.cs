@@ -152,6 +152,7 @@ public partial class MainWindow : Window
             OperatingSystem.IsWindows() && OpenSessionButton.IsVisible;
         AddBlockButton.IsVisible = config;
         EditBlockButton.IsVisible = config && _vm.CanEditBlock;
+        CopyBlockButton.IsVisible = EditBlockButton.IsVisible;
         DeleteBlockButton.IsVisible = config && _vm.SelectedBlock is { IsEditable: true, IsIncluded: false };
         RevealKeyButton.IsVisible = keys && _vm.SelectedKey is not null;
         ImportPpkButton.IsVisible = keys;
@@ -260,14 +261,23 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void AddBlock_Click(object? sender, RoutedEventArgs e)
+    private async void AddBlock_Click(object? sender, RoutedEventArgs e) =>
+        await AddBlockAsync();
+
+    private async void CopyBlock_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_vm.SelectedBlock is { IsEditable: true } block)
+            await AddBlockAsync(block);
+    }
+
+    private async Task AddBlockAsync(ConfigBlock? source = null)
     {
         try
         {
-            var result = await Dialogs.AddBlockAsync(this, _vm.Store);
+            var result = await Dialogs.AddBlockAsync(this, _vm.Store, source);
             if (result is null) return;
             _vm.Store.AddHostBlock(result.Patterns, result.Values, result.IdentityFiles,
-                result.ConfigFile, result.CreateConfig);
+                result.ConfigFile, result.CreateConfig, result.AdditionalDirectives);
             _vm.Load();
             ShowView("config", true);
             UpdateChrome();
@@ -328,7 +338,7 @@ public partial class MainWindow : Window
         if (result is null) return;
         try
         {
-            _vm.Store.UpdateBlock(block, result.Patterns, result.Values, result.IdentityFiles);
+            _vm.Store.UpdateBlock(block, result.Patterns, result.Values, result.IdentityFiles, result.AdditionalDirectives);
             _vm.Load();
             ShowToast("Block updated · backup saved");
         }

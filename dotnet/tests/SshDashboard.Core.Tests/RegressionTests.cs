@@ -17,6 +17,43 @@ public class RegressionTests : IDisposable
     private SshStore Store() => new(_dir);
 
     [Fact]
+    public void HostDirectivesCanBeAddedEditedAndCleared()
+    {
+        var store = Store();
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["ProxyJump"] = "jump",
+            ["IdentitiesOnly"] = "yes",
+            ["ForwardAgent"] = "$SSH_AUTH_SOCK",
+        };
+        var forwards = new[] { "LocalForward 8080 localhost:80", "LocalForward 8443 localhost:443" };
+
+        store.AddHostBlock(new[] { "lab" }, values, additionalDirectives: forwards);
+        var block = Assert.Single(store.Load().Blocks);
+        Assert.Equal("jump", block.Option("ProxyJump"));
+        Assert.Equal("yes", block.Option("IdentitiesOnly"));
+        Assert.Equal("$SSH_AUTH_SOCK", block.Option("ForwardAgent"));
+        Assert.Equal(2, block.Options.Count(option => option.Key == "LocalForward"));
+
+        var original = File.ReadAllText(store.ConfigPath);
+        store.UpdateBlock(block, block.Patterns, values, additionalDirectives: forwards);
+        Assert.Equal(original, File.ReadAllText(store.ConfigPath));
+
+        values["ProxyJump"] = "";
+        values["ForwardAgent"] = "no";
+        block = Assert.Single(store.Load().Blocks);
+        store.UpdateBlock(block, block.Patterns, values, additionalDirectives: [forwards[1]]);
+        block = Assert.Single(store.Load().Blocks);
+        Assert.Null(block.Option("ProxyJump"));
+        Assert.Equal("no", block.Option("ForwardAgent"));
+        Assert.Equal("8443 localhost:443", block.Option("LocalForward"));
+
+        Assert.Throws<StoreException>(() =>
+            store.UpdateBlock(block, block.Patterns, values, additionalDirectives: ["Match all"]));
+        Assert.Single(store.Load().Blocks);
+    }
+
+    [Fact]
     public void AddHostBlockAppendsWithBackup()
     {
         var config = Path.Combine(_dir, "config");

@@ -316,6 +316,8 @@
                       IsVisible="False" Classes="primary" />
               <Button x:Name="EditBlockButton" Content="Edit block" Click="EditBlock_Click"
                       IsVisible="False" Classes="ghost" />
+              <Button x:Name="CopyBlockButton" Content="Копировать" Click="CopyBlock_Click"
+                      IsVisible="False" Classes="ghost" />
               <Button x:Name="DeleteBlockButton" Content="Delete block" Click="DeleteBlock_Click"
                       IsVisible="False" Classes="danger" />
               <Button x:Name="DeleteSelectedButton" Content="Delete selected" Click="Delete_Click"

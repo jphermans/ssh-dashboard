@@ -196,7 +196,7 @@ public sealed class SshStore
     /// <summary>Appends a new Host block to the chosen configuration.</summary>
     public void AddHostBlock(IReadOnlyList<string> patterns,
         IReadOnlyDictionary<string, string> values, IReadOnlyList<string>? identityFiles = null,
-        string? configFile = null, bool createConfig = false)
+        string? configFile = null, bool createConfig = false, IReadOnlyList<string>? additionalDirectives = null)
     {
         using var gate = AcquireWriteLock();
         var clean = patterns
@@ -243,6 +243,11 @@ public sealed class SshStore
         AddOption(builder, newline, "HostName", values.GetValueOrDefault("hostname", ""));
         AddOption(builder, newline, "User", values.GetValueOrDefault("user", ""));
         AddOption(builder, newline, "Port", port);
+        foreach (var key in new[] { "ProxyJump", "IdentitiesOnly", "ForwardAgent" })
+            AddOption(builder, newline, key, values.GetValueOrDefault(key, ""));
+        if (additionalDirectives is not null)
+            foreach (var directive in HostDirectives.ParseAdditional(string.Join("\n", additionalDirectives)))
+                builder.Append("  ").Append(directive).Append(newline);
         foreach (var identity in identityFiles ?? new[] { values.GetValueOrDefault("identityfile", "") })
             AddOption(builder, newline, "IdentityFile", identity);
         builder.Append(newline);
@@ -283,7 +288,8 @@ public sealed class SshStore
     }
 
     public void UpdateBlock(ConfigBlock block, IReadOnlyList<string> patterns,
-        IReadOnlyDictionary<string, string> values, IReadOnlyList<string>? identityFiles = null)
+        IReadOnlyDictionary<string, string> values, IReadOnlyList<string>? identityFiles = null,
+        IReadOnlyList<string>? additionalDirectives = null)
     {
         using var gate = AcquireWriteLock();
         if (!block.IsEditable) throw new StoreException("This block cannot be edited.");
@@ -312,7 +318,17 @@ public sealed class SshStore
         var written = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var edits = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var pair in values)
-            if (!string.IsNullOrWhiteSpace(pair.Value)) edits[pair.Key] = pair.Value.Trim();
+        {
+            if (pair.Value.Contains('\n') || pair.Value.Contains('\r'))
+                throw new StoreException(pair.Key + " cannot contain a newline.");
+            if (!string.IsNullOrWhiteSpace(pair.Value) || pair.Key.Equals("ProxyJump", StringComparison.OrdinalIgnoreCase))
+                edits[pair.Key] = pair.Value.Trim();
+        }
+
+        var additional = additionalDirectives is null ? null :
+            HostDirectives.ParseAdditional(string.Join("\n", additionalDirectives));
+        var additionalIndex = 0;
+        var existingOptions = block.Options.ToDictionary(option => option.LineIndex);
 
         for (var i = block.StartLine + 1; i <= block.EndLine; i++)
         {
@@ -336,9 +352,21 @@ public sealed class SshStore
                 }
                 continue;
             }
+            if (additional is not null && HostDirectives.IsAdditional(key))
+            {
+                if (additionalIndex < additional.Length)
+                {
+                    var directive = additional[additionalIndex++];
+                    var existing = existingOptions[i];
+                    output.Add(directive == $"{existing.Key} {existing.Value}" || directive == trimmed
+                        ? line : indent + directive);
+                }
+                continue;
+            }
             if (edits.TryGetValue(key, out var value))
             {
-                output.Add($"{indent}{CanonicalKey(key)} {value}");
+                if (value.Length > 0)
+                    output.Add(value == existingOptions[i].Value ? line : $"{indent}{CanonicalKey(key)} {value}");
                 written.Add(key);
             }
             else
@@ -349,11 +377,15 @@ public sealed class SshStore
 
         foreach (var pair in edits)
         {
-            if (written.Contains(pair.Key) ||
+            if (pair.Value.Length == 0 || written.Contains(pair.Key) ||
                 (identities is not null && pair.Key.Equals("identityfile", StringComparison.OrdinalIgnoreCase)))
                 continue;
             output.Add($"  {CanonicalKey(pair.Key)} {pair.Value}");
         }
+
+        if (additional is not null)
+            foreach (var directive in additional.Skip(additionalIndex))
+                output.Add("  " + directive);
 
         if (identities is not null)
             foreach (var identity in identities.Skip(identityIndex))
