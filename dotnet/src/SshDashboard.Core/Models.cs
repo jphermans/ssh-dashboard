@@ -69,6 +69,31 @@ public sealed class KnownHostLine
 
 public sealed record ConfigOption(string Key, string Value, int LineIndex);
 
+public static class HostDirectives
+{
+    private static readonly HashSet<string> FormFields = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "HostName", "User", "Port", "IdentityFile", "ProxyJump", "IdentitiesOnly", "ForwardAgent",
+    };
+
+    public static bool IsAdditional(string key) =>
+        !FormFields.Contains(key) &&
+        !key.Equals("Host", StringComparison.OrdinalIgnoreCase) &&
+        !key.Equals("Match", StringComparison.OrdinalIgnoreCase);
+
+    public static string[] ParseAdditional(string text) => TextIO.SplitLines(text)
+        .Select(line => line.Trim())
+        .Where(line => line.Length > 0)
+        .Select(line =>
+        {
+            var end = line.IndexOfAny(new[] { ' ', '\t', '=' });
+            if (end <= 0 || !line[..end].All(char.IsAsciiLetterOrDigit) || !IsAdditional(line[..end]) ||
+                line[end..].TrimStart(' ', '\t', '=').Length == 0 || line.Contains('\r'))
+                throw new StoreException("Invalid additional directive: " + line);
+            return line;
+        }).ToArray();
+}
+
 public sealed class ConfigBlock
 {
     public int StartLine { get; init; }
@@ -79,11 +104,12 @@ public sealed class ConfigBlock
     public bool IsMatch { get; init; }
     public bool IsGlobal { get; init; }
     public string SourceFile { get; init; } = "";
+    public string SourceName => Path.GetFileName(SourceFile);
     public bool IsIncluded { get; init; }
 
     public string Label => Patterns.Count == 0 ? Header : string.Join(" ", Patterns);
-    public bool IsEditable => !IsIncluded && !IsMatch && !IsGlobal && Patterns.Count > 0;
-    public string State => IsIncluded ? "Included" : IsMatch ? "Match" : IsGlobal ? "Default" : "Editable";
+    public bool IsEditable => !IsMatch && !IsGlobal && Patterns.Count > 0;
+    public string State => IsMatch ? "Match" : IsGlobal ? "Default" : IsIncluded ? "Included" : "Editable";
 
     public string? Option(string key) =>
         Options.FirstOrDefault(o => o.Key.Equals(key, StringComparison.OrdinalIgnoreCase))?.Value;
@@ -92,6 +118,10 @@ public sealed class ConfigBlock
     public string User => Option("user") ?? "";
     public string PortText => Option("port") ?? "";
     public string IdentityFile => Option("identityfile") ?? "";
+    public IReadOnlyList<string> IdentityFiles => Options
+        .Where(option => option.Key.Equals("identityfile", StringComparison.OrdinalIgnoreCase))
+        .Select(option => option.Value)
+        .ToArray();
     public int LineCount => EndLine - StartLine + 1;
 }
 

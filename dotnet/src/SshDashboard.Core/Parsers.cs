@@ -92,12 +92,13 @@ public sealed class ConfigParseResult
 {
     public List<ConfigBlock> Blocks { get; } = new();
     public List<string> Includes { get; } = new();
+    public List<string> Files { get; } = new();
     public bool HasInclude { get; set; }
 }
 
 public static partial class ConfigParser
 {
-    [GeneratedRegex(@"^\s*(host|match|include)\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^\s*(host|match|include)(?=\s|=|$)", RegexOptions.IgnoreCase)]
     private static partial Regex BlockStartRegex();
 
     public static ConfigParseResult Parse(string text, string sourceFile = "", bool included = false)
@@ -111,6 +112,8 @@ public static partial class ConfigParser
         void Close(int end)
         {
             if (start < 0) return;
+            while (end > start && (string.IsNullOrWhiteSpace(lines[end]) || lines[end].TrimStart().StartsWith('#')))
+                end--;
             result.Blocks.Add(Build(lines, start, end, header, isMatch, sourceFile, included));
             start = -1;
         }
@@ -119,15 +122,18 @@ public static partial class ConfigParser
         {
             var trimmed = lines[i].Trim();
             var match = BlockStartRegex().Match(lines[i]);
-            if (match.Success && !lines[i].StartsWith(' ') && !lines[i].StartsWith('\t'))
+            if (match.Success)
             {
                 var keyword = match.Groups[1].Value.ToLowerInvariant();
                 if (keyword == "include")
                 {
                     result.HasInclude = true;
-                    var tail = trimmed.Length > 7 ? trimmed[7..].Trim() : "";
-                    result.Includes.AddRange(tail.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-                    Close(i - 1);
+                    var tail = trimmed[7..].TrimStart(' ', '\t', '=');
+                    foreach (Match token in Regex.Matches(tail, """(?:"[^"]*"|[^\s"#])+|#.*"""))
+                    {
+                        if (token.Value.StartsWith('#')) break;
+                        result.Includes.Add(token.Value.Replace("\"", ""));
+                    }
                     continue;
                 }
                 Close(i - 1);
@@ -137,10 +143,6 @@ public static partial class ConfigParser
                 continue;
             }
 
-            if (start >= 0 && trimmed.Length > 0 && !char.IsWhiteSpace(lines[i][0]))
-            {
-                Close(i - 1);
-            }
         }
         Close(lines.Count - 1);
         return result;
@@ -199,17 +201,17 @@ public static partial class ConfigParser
     {
         var result = Parse(TextIO.ReadText(path), path, included: false);
         if (!followIncludes) return result;
-        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Path.GetFullPath(path) };
-        LoadIncludes(result, Path.GetDirectoryName(path) ?? PlatformInfo.SshDir, 0, visited);
+        result.Files.Add(Path.GetFullPath(path));
+        var visited = new HashSet<string>(result.Files,
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        LoadIncludes(result, result.Includes, Path.GetDirectoryName(Path.GetFullPath(path))!, 0, visited);
         return result;
     }
 
-    private static void LoadIncludes(ConfigParseResult result, string baseDirectory, int depth,
+    private static void LoadIncludes(ConfigParseResult result, IReadOnlyList<string> patterns, string baseDirectory, int depth,
         HashSet<string> visited)
     {
-        if (depth > 4) return;
-        var patterns = result.Includes.ToList();
-        result.Includes.Clear();
+        if (depth >= 16) return;
         foreach (var pattern in patterns)
         {
             foreach (var file in ExpandInclude(baseDirectory, pattern))
@@ -217,31 +219,13 @@ public static partial class ConfigParser
                 string full;
                 try { full = Path.GetFullPath(file); } catch { continue; }
                 if (!visited.Add(full) || !File.Exists(full)) continue;
-                var included = ParseFile(full, followIncludes: false);
-                foreach (var block in included.Blocks)
-                {
-                    result.Blocks.Add(new ConfigBlock
-                    {
-                        StartLine = block.StartLine,
-                        EndLine = block.EndLine,
-                        Header = block.Header,
-                        Patterns = block.Patterns,
-                        Options = block.Options,
-                        IsMatch = block.IsMatch,
-                        IsGlobal = block.IsGlobal,
-                        SourceFile = full,
-                        IsIncluded = true,
-                    });
-                }
-                result.HasInclude = true;
-                var nested = included.Includes.ToList();
-                if (nested.Count > 0)
-                {
-                    var child = new ConfigParseResult();
-                    child.Includes.AddRange(nested);
-                    LoadIncludes(child, Path.GetDirectoryName(full) ?? baseDirectory, depth + 1, visited);
-                    result.Blocks.AddRange(child.Blocks);
-                }
+                ConfigParseResult included;
+                try { included = Parse(TextIO.ReadText(full), full, included: true); }
+                catch (IOException) { continue; }
+                catch (UnauthorizedAccessException) { continue; }
+                result.Files.Add(full);
+                result.Blocks.AddRange(included.Blocks);
+                LoadIncludes(result, included.Includes, baseDirectory, depth + 1, visited);
             }
         }
     }
@@ -249,6 +233,8 @@ public static partial class ConfigParser
     private static IEnumerable<string> ExpandInclude(string baseDirectory, string pattern)
     {
         var value = pattern.Trim().Trim('"');
+        if (OperatingSystem.IsWindows() || value.StartsWith("~\\", StringComparison.Ordinal))
+            value = value.Replace('\\', '/');
         if (value.StartsWith("~/", StringComparison.Ordinal))
             value = Path.Combine(PlatformInfo.Home, value[2..]);
         else if (!Path.IsPathRooted(value))

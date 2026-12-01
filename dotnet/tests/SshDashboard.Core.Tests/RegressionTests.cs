@@ -17,6 +17,43 @@ public class RegressionTests : IDisposable
     private SshStore Store() => new(_dir);
 
     [Fact]
+    public void HostDirectivesCanBeAddedEditedAndCleared()
+    {
+        var store = Store();
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["ProxyJump"] = "jump",
+            ["IdentitiesOnly"] = "yes",
+            ["ForwardAgent"] = "$SSH_AUTH_SOCK",
+        };
+        var forwards = new[] { "LocalForward 8080 localhost:80", "LocalForward 8443 localhost:443" };
+
+        store.AddHostBlock(new[] { "lab" }, values, additionalDirectives: forwards);
+        var block = Assert.Single(store.Load().Blocks);
+        Assert.Equal("jump", block.Option("ProxyJump"));
+        Assert.Equal("yes", block.Option("IdentitiesOnly"));
+        Assert.Equal("$SSH_AUTH_SOCK", block.Option("ForwardAgent"));
+        Assert.Equal(2, block.Options.Count(option => option.Key == "LocalForward"));
+
+        var original = File.ReadAllText(store.ConfigPath);
+        store.UpdateBlock(block, block.Patterns, values, additionalDirectives: forwards);
+        Assert.Equal(original, File.ReadAllText(store.ConfigPath));
+
+        values["ProxyJump"] = "";
+        values["ForwardAgent"] = "no";
+        block = Assert.Single(store.Load().Blocks);
+        store.UpdateBlock(block, block.Patterns, values, additionalDirectives: [forwards[1]]);
+        block = Assert.Single(store.Load().Blocks);
+        Assert.Null(block.Option("ProxyJump"));
+        Assert.Equal("no", block.Option("ForwardAgent"));
+        Assert.Equal("8443 localhost:443", block.Option("LocalForward"));
+
+        Assert.Throws<StoreException>(() =>
+            store.UpdateBlock(block, block.Patterns, values, additionalDirectives: ["Match all"]));
+        Assert.Single(store.Load().Blocks);
+    }
+
+    [Fact]
     public void AddHostBlockAppendsWithBackup()
     {
         var config = Path.Combine(_dir, "config");
@@ -40,6 +77,30 @@ public class RegressionTests : IDisposable
         var added = store.Load().Blocks.Single(b => b.Patterns.Contains("lab"));
         Assert.True(added.IsEditable);
         Assert.Equal("jean", added.User);
+    }
+
+    [Fact]
+    public void HostBlockRoundTripsMultipleIdentityFiles()
+    {
+        var store = Store();
+        var values = new Dictionary<string, string>();
+        var identities = new[] { "~/.ssh/id_ed25519_sk", "\"C:/SSH keys/backup\"" };
+
+        store.AddHostBlock(new[] { "lab" }, values, identities);
+        var block = Assert.Single(store.Load().Blocks);
+        Assert.Equal(identities, block.IdentityFiles.ToArray());
+
+        store.UpdateBlock(block, block.Patterns, values, identities);
+        block = Assert.Single(store.Load().Blocks);
+        Assert.Equal(identities, block.IdentityFiles.ToArray());
+
+        var replacement = new[] { identities[1], "", "~/.ssh/third_key", "~/.ssh/fourth_key" };
+        store.UpdateBlock(block, block.Patterns, values, replacement);
+        block = Assert.Single(store.Load().Blocks);
+        Assert.Equal(new[] { identities[1], replacement[2], replacement[3] }, block.IdentityFiles.ToArray());
+
+        store.UpdateBlock(block, block.Patterns, values, Array.Empty<string>());
+        Assert.Empty(Assert.Single(store.Load().Blocks).IdentityFiles);
     }
 
     [Fact]
@@ -68,7 +129,7 @@ public class RegressionTests : IDisposable
     }
 
     [Fact]
-    public void IncludedConfigIsParsedReadOnly()
+    public void IncludedConfigCanBeViewedEditedAndRestored()
     {
         Directory.CreateDirectory(Path.Combine(_dir, "config.d"));
         File.WriteAllText(Path.Combine(_dir, "config"),
@@ -76,14 +137,56 @@ public class RegressionTests : IDisposable
         File.WriteAllText(Path.Combine(_dir, "config.d", "lab.conf"),
             "Host lab\n  HostName 192.0.2.50\n  User jean\n");
 
-        var snapshot = Store().Load();
+        var store = Store();
+        var snapshot = store.Load();
         var included = snapshot.Blocks.Single(b => b.Label == "lab");
         Assert.True(included.IsIncluded);
-        Assert.False(included.IsEditable);
+        Assert.True(included.IsEditable);
         var row = snapshot.Hosts.Single(h => h.Address == "192.0.2.50");
         Assert.Equal("lab", row.Label);
         Assert.Equal("jean", row.User);
         Assert.Empty(row.ConfigStarts);
+        var main = File.ReadAllText(store.ConfigPath);
+        store.UpdateBlock(included, included.Patterns, new Dictionary<string, string> { ["user"] = "new-user" });
+        Assert.Equal("new-user", store.Load().Blocks.Single(b => b.Label == "lab").User);
+        Assert.Equal(main, File.ReadAllText(store.ConfigPath));
+        Assert.Equal(1, store.UndoLast());
+        Assert.Equal("jean", store.Load().Blocks.Single(b => b.Label == "lab").User);
+    }
+
+    [Fact]
+    public void IncludeFindsNestedAndEmptyFilesAndAcceptsNewHosts()
+    {
+        var store = Store();
+        Directory.CreateDirectory(Path.Combine(_dir, "SSH"));
+        var first = Path.Combine(_dir, "SSH", "first config");
+        var empty = Path.Combine(_dir, "SSH", "ptt_dev_shared_ssh_config");
+        File.WriteAllText(first, "Include SSH/ptt_dev_shared_ssh_config\n");
+        File.WriteAllText(empty, "");
+        var relativeToHome = Path.GetRelativePath(PlatformInfo.Home, first);
+        var path = Path.IsPathRooted(relativeToHome) ? first : "~\\" + relativeToHome.Replace('/', '\\');
+        File.WriteAllText(store.ConfigPath, $"include \"{path}\" # shared configs\nHost main\n  User root\n");
+
+        Assert.Contains(first, store.ConfigFiles());
+        Assert.Contains(empty, store.ConfigFiles());
+        store.AddHostBlock(new[] { "shared" }, new Dictionary<string, string>(), configFile: empty);
+        Assert.Equal(empty, store.Load().Blocks.Single(b => b.Label == "shared").SourceFile);
+    }
+
+    [Fact]
+    public void NewConfigIsIncludedBeforeTheFirstHost()
+    {
+        var store = Store();
+        const string main = "Host old\r\n  User old-user\r\n";
+        File.WriteAllText(store.ConfigPath, main);
+        var file = Path.Combine(_dir, "SSH configs", "new config");
+        var values = new Dictionary<string, string> { ["user"] = "new-user" };
+
+        store.AddHostBlock(new[] { "new" }, values, configFile: file, createConfig: true);
+        Assert.Equal("Include \"SSH configs/new config\"\r\n" + main, File.ReadAllText(store.ConfigPath));
+        Assert.Equal(file, store.Load().Blocks.Single(b => b.Label == "new").SourceFile);
+        Assert.Throws<StoreException>(() =>
+            store.AddHostBlock(new[] { "another" }, values, configFile: file, createConfig: true));
     }
 
     [Fact]

@@ -148,9 +148,12 @@ public partial class MainWindow : Window
 
         DeleteSelectedButton.IsVisible = hosts && (_vm.HasSelection || _vm.SelectedHost is not null);
         OpenSessionButton.IsVisible = hosts && _vm.SelectedHost is { IsHashed: false };
+        OpenPowerShellDetailsButton.IsVisible = OpenPowerShellButton.IsVisible =
+            OperatingSystem.IsWindows() && OpenSessionButton.IsVisible;
         AddBlockButton.IsVisible = config;
         EditBlockButton.IsVisible = config && _vm.CanEditBlock;
-        DeleteBlockButton.IsVisible = config && _vm.SelectedBlock?.IsEditable == true;
+        CopyBlockButton.IsVisible = EditBlockButton.IsVisible;
+        DeleteBlockButton.IsVisible = config && _vm.SelectedBlock is { IsEditable: true, IsIncluded: false };
         RevealKeyButton.IsVisible = keys && _vm.SelectedKey is not null;
         ImportPpkButton.IsVisible = keys;
         if (hosts) _vm.Raise(nameof(MainViewModel.SelectionSummary));
@@ -258,17 +261,27 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void AddBlock_Click(object? sender, RoutedEventArgs e)
+    private async void AddBlock_Click(object? sender, RoutedEventArgs e) =>
+        await AddBlockAsync();
+
+    private async void CopyBlock_Click(object? sender, RoutedEventArgs e)
     {
-        var result = await Dialogs.AddBlockAsync(this);
-        if (result is null) return;
+        if (_vm.SelectedBlock is { IsEditable: true } block)
+            await AddBlockAsync(block);
+    }
+
+    private async Task AddBlockAsync(ConfigBlock? source = null)
+    {
         try
         {
-            _vm.Store.AddHostBlock(result.Patterns, result.Values);
+            var result = await Dialogs.AddBlockAsync(this, _vm.Store, source);
+            if (result is null) return;
+            _vm.Store.AddHostBlock(result.Patterns, result.Values, result.IdentityFiles,
+                result.ConfigFile, result.CreateConfig, result.AdditionalDirectives);
             _vm.Load();
             ShowView("config", true);
             UpdateChrome();
-            ShowToast("Host block added · backup saved");
+            ShowToast("Host block added");
         }
         catch (Exception ex)
         {
@@ -279,7 +292,7 @@ public partial class MainWindow : Window
 
     private async Task DeleteSelectedBlockAsync()
     {
-        if (_vm.SelectedBlock is not { IsEditable: true } block)
+        if (_vm.SelectedBlock is not { IsEditable: true, IsIncluded: false } block)
         {
             ShowToast("Select an editable Host block first");
             return;
@@ -321,11 +334,11 @@ public partial class MainWindow : Window
             ShowToast("Only plain Host blocks can be edited");
             return;
         }
-        var result = await Dialogs.EditBlockAsync(this, block);
+        var result = await Dialogs.EditBlockAsync(this, block, _vm.Store.SshDir);
         if (result is null) return;
         try
         {
-            _vm.Store.UpdateBlock(block, result.Patterns, result.Values);
+            _vm.Store.UpdateBlock(block, result.Patterns, result.Values, result.IdentityFiles, result.AdditionalDirectives);
             _vm.Load();
             ShowToast("Block updated · backup saved");
         }
@@ -421,6 +434,20 @@ public partial class MainWindow : Window
         }
         else if (_vm.SelectedHost is { IsHashed: true }) ShowToast("Hashed known_hosts entry — no address to connect to");
         else ShowToast("Select a host first");
+    }
+
+    private void PowerShell_Click(object? sender, RoutedEventArgs e)
+    {
+        if (!OperatingSystem.IsWindows() || _vm.SelectedHost is not { IsHashed: false } host) return;
+        try
+        {
+            SshLauncher.OpenPowerShell(host);
+            ShowToast("Opening SSH session in PowerShell");
+        }
+        catch (Exception ex)
+        {
+            ShowToast("Could not open PowerShell: " + ex.Message);
+        }
     }
 
     private void RevealKey_Click(object? sender, RoutedEventArgs e) => RevealSelectedKey();

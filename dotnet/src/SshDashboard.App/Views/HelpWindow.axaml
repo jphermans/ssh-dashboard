@@ -41,7 +41,7 @@
             <Run Text=", " />
             <Run Text="~/.ssh/config" FontFamily="SF Mono, Menlo, monospace"
                  Foreground="{DynamicResource AccentBrush}" />
-            <Run Text=" and the key files beside them. Nothing outside that folder is modified, and every write is preceded by a timestamped backup." />
+            <Run Text=" and the key files beside them. Host blocks can also be added to or edited in files referenced by Include. Existing files are backed up before editing." />
           </TextBlock>
 
           <Grid ColumnDefinitions="34,*" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="12" Margin="0,4,0,0">
@@ -142,7 +142,7 @@
           </TextBlock>
           <TextBlock FontSize="13" LineHeight="21" TextWrapping="Wrap" Foreground="{DynamicResource TextMuted}">
             <Run Text="• " Foreground="{DynamicResource AccentBrush}" />
-            <Run Text="The block is appended to the main ~/.ssh/config with a timestamped backup first. Existing blocks, comments and Include files are untouched." />
+            <Run Text="Choose the main configuration, an included file, or create a new file. A new file is registered with Include in the main configuration." />
           </TextBlock>
           <TextBlock FontSize="13" LineHeight="21" TextWrapping="Wrap" Foreground="{DynamicResource TextMuted}">
             <Run Text="• " Foreground="{DynamicResource AccentBrush}" />
@@ -213,7 +213,7 @@
           </TextBlock>
           <TextBlock FontSize="13" LineHeight="21" TextWrapping="Wrap"
                      Foreground="{DynamicResource TextMuted}"
-                     Text="Cmd/Ctrl+Z restores the latest backup. Include files, Match blocks and global Host * blocks are read-only." />
+                     Text="Cmd/Ctrl+Z restores the latest backup. Match and global Host * blocks are read-only." />
         </StackPanel>
 
         <StackPanel Spacing="10">

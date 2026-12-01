@@ -96,8 +96,10 @@ Every write follows the same path:
    permissions are applied, then an atomic rename replaces the file.
 4. The action is appended to the activity journal.
 
-The app never writes outside `~/.ssh`. `Include`d files and `Match` / global
-`Host *` blocks are read-only; only the main `config` is edited.
+Host blocks can be edited in the main configuration and in files it includes.
+When adding a host, choose an existing configuration or create a file and
+register it with an `Include` in the main configuration. `Match` and global
+`Host *` blocks are read-only.
 
 ## Download
 
